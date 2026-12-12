@@ -290,6 +290,10 @@ class MainActivity : AppCompatActivity() {
     private var lastAlertOilMs: Long = 0L
     private var lastAlertEgtMs: Long = 0L
     private var lastAlertVoltMs: Long = 0L
+    private var voltageLowStreakCount: Int = 0
+    @Volatile private var needRestoreEngineBus: Boolean = false
+    @Volatile private var lastFastGaugeUpdateMs: Long = 0L
+    private var pendingVoltageLogRunnable: Runnable? = null
 
     private fun installCrashHandlerAndCheckPrevious() {
         val crashPrefs = getSharedPreferences(CRASH_PREFS_NAME, Context.MODE_PRIVATE)
@@ -456,7 +460,7 @@ class MainActivity : AppCompatActivity() {
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            weightSum = 3f
+            weightSum = 5f
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -466,24 +470,48 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        fun scheduleVoltageOffsetLog() {
+            pendingVoltageLogRunnable?.let { clockHandler.removeCallbacks(it) }
+            val runnable = Runnable {
+                appendLog("Korekta napięcia: ${formatVoltageOffsetLabel(getVoltageOffsetV())}")
+            }
+            pendingVoltageLogRunnable = runnable
+            clockHandler.postDelayed(runnable, 900L)
+        }
+
         fun applyStep(deltaV: Double) {
             setVoltageOffsetV(getVoltageOffsetV() + deltaV)
             syncVoltageCalibrationUi()
             refreshLiveVoltageViewsAfterCalibration()
-            appendLog("Korekta napięcia: ${formatVoltageOffsetLabel(getVoltageOffsetV())}")
+            scheduleVoltageOffsetLog()
+        }
+
+        val btnMinus5 = Button(this).apply {
+            tag = "btn_volt_offset_minus5"
+            text = "-0,5"
+            textSize = 11.5f
+            isAllCaps = false
+            minHeight = dp(42f)
+            minimumHeight = dp(42f)
+            setPadding(dp(4f), 0, dp(4f), 0)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply {
+                marginEnd = dp(3f)
+            }
+            setOnClickListener { applyStep(-0.5) }
         }
 
         val btnMinus = Button(this).apply {
             tag = "btn_volt_offset_minus"
-            text = "-0,1 V"
-            textSize = 12f
+            text = "-0,1"
+            textSize = 11.5f
             isAllCaps = false
             minHeight = dp(42f)
             minimumHeight = dp(42f)
-            setPadding(dp(6f), 0, dp(6f), 0)
+            setPadding(dp(4f), 0, dp(4f), 0)
             setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply {
-                marginEnd = dp(4f)
+                marginEnd = dp(3f)
             }
             setOnClickListener { applyStep(-0.1) }
         }
@@ -491,17 +519,18 @@ class MainActivity : AppCompatActivity() {
         val btnReset = Button(this).apply {
             tag = "btn_volt_offset_reset"
             text = "0,0 V"
-            textSize = 12f
+            textSize = 11.5f
             isAllCaps = false
             minHeight = dp(42f)
             minimumHeight = dp(42f)
-            setPadding(dp(6f), 0, dp(6f), 0)
+            setPadding(dp(4f), 0, dp(4f), 0)
             setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply {
-                marginStart = dp(4f)
-                marginEnd = dp(4f)
+                marginStart = dp(2f)
+                marginEnd = dp(2f)
             }
             setOnClickListener {
+                pendingVoltageLogRunnable?.let { clockHandler.removeCallbacks(it) }
                 setVoltageOffsetV(0.0)
                 syncVoltageCalibrationUi()
                 refreshLiveVoltageViewsAfterCalibration()
@@ -511,22 +540,39 @@ class MainActivity : AppCompatActivity() {
 
         val btnPlus = Button(this).apply {
             tag = "btn_volt_offset_plus"
-            text = "+0,1 V"
-            textSize = 12f
+            text = "+0,1"
+            textSize = 11.5f
             isAllCaps = false
             minHeight = dp(42f)
             minimumHeight = dp(42f)
-            setPadding(dp(6f), 0, dp(6f), 0)
+            setPadding(dp(4f), 0, dp(4f), 0)
             setTypeface(typeface, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply {
-                marginStart = dp(4f)
+                marginStart = dp(3f)
             }
             setOnClickListener { applyStep(0.1) }
         }
 
+        val btnPlus5 = Button(this).apply {
+            tag = "btn_volt_offset_plus5"
+            text = "+0,5"
+            textSize = 11.5f
+            isAllCaps = false
+            minHeight = dp(42f)
+            minimumHeight = dp(42f)
+            setPadding(dp(4f), 0, dp(4f), 0)
+            setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(0, dp(42f), 1f).apply {
+                marginStart = dp(3f)
+            }
+            setOnClickListener { applyStep(0.5) }
+        }
+
+        btnRow.addView(btnMinus5)
         btnRow.addView(btnMinus)
         btnRow.addView(btnReset)
         btnRow.addView(btnPlus)
+        btnRow.addView(btnPlus5)
 
         block.addView(tvTitle)
         block.addView(tvInfo)
@@ -572,9 +618,11 @@ class MainActivity : AppCompatActivity() {
 
         val isZero = kotlin.math.abs(offset) < 0.05
         listOf(
+            "btn_volt_offset_minus5" to false,
             "btn_volt_offset_minus" to false,
             "btn_volt_offset_reset" to isZero,
-            "btn_volt_offset_plus" to false
+            "btn_volt_offset_plus" to false,
+            "btn_volt_offset_plus5" to false
         ).forEach { (tagName, highlight) ->
             block.findViewWithTag<Button>(tagName)?.apply {
                 applyTintedRoundedSurface(
@@ -700,7 +748,7 @@ class MainActivity : AppCompatActivity() {
             ).apply {
                 topMargin = dp(2f)
             }
-        }
+            }
 
         val tvArrow = TextView(this).apply {
             tag = "brightness_header_arrow"
@@ -1629,8 +1677,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         val queueTasks = mutableListOf(
-            DiagObdQueue.ObdTask("rpm", "010C", 120L, DiagObdQueue.Priority.HIGH, 1),
-            DiagObdQueue.ObdTask("speed", "010D", 120L, DiagObdQueue.Priority.HIGH, 1),
             DiagObdQueue.ObdTask("voltage", "AT RV", 140L, DiagObdQueue.Priority.HIGH, 1),
             DiagObdQueue.ObdTask("coolant", "0105", 160L, DiagObdQueue.Priority.HIGH, 2),
             DiagObdQueue.ObdTask("map", "010B", 160L, DiagObdQueue.Priority.HIGH, 2),
@@ -1640,11 +1686,13 @@ class MainActivity : AppCompatActivity() {
             DiagObdQueue.ObdTask("rail", "0123", 180L, DiagObdQueue.Priority.MEDIUM, 3),
             DiagObdQueue.ObdTask("egr", "012C", 180L, DiagObdQueue.Priority.MEDIUM, 4),
             DiagObdQueue.ObdTask("oil", "015C", 180L, DiagObdQueue.Priority.MEDIUM, 3),
+            DiagObdQueue.ObdTask("oil_did", "223035", 200L, DiagObdQueue.Priority.LOW, 6),
 
             DiagObdQueue.ObdTask("dpf_soot", "223275", 200L, DiagObdQueue.Priority.MEDIUM, 2),
             DiagObdQueue.ObdTask("dpf_dist_regen", "223277", 200L, DiagObdQueue.Priority.MEDIUM, 2),
             DiagObdQueue.ObdTask("dpf_egt", "22303B", 180L, DiagObdQueue.Priority.MEDIUM, 1),
-            DiagObdQueue.ObdTask("dpf_diff_017a", "017A", 220L, DiagObdQueue.Priority.MEDIUM, 1),
+            DiagObdQueue.ObdTask("dpf_diff_017a", "017A", 220L, DiagObdQueue.Priority.MEDIUM, 2),
+            DiagObdQueue.ObdTask("dpf_diff_223273", "223273", 200L, DiagObdQueue.Priority.MEDIUM, 3),
 
             DiagObdQueue.ObdTask("did_1154", "221154", 200L, DiagObdQueue.Priority.MEDIUM, 4),
             DiagObdQueue.ObdTask("did_1155", "221155", 200L, DiagObdQueue.Priority.MEDIUM, 4),
@@ -1931,7 +1979,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun autoSaveLogsIfNeeded(reason: String) {
         if (autoSavedCurrentSession) return
-        val rawText = v<TextView>("tvRawLog")?.text?.toString()?.trim().orEmpty()
+        val rawText = if (::logHelper.isInitialized) {
+            logHelper.getAllRawText().trim()
+        } else {
+            v<TextView>("tvRawLog")?.text?.toString()?.trim().orEmpty()
+        }
         if (rawText.isEmpty() || rawText == "Wyczyszczono logi.") return
         runCatching {
             val file = DiagObdLogCsvExporter.exportToCsvFile(this, rawText)
@@ -2366,6 +2418,7 @@ class MainActivity : AppCompatActivity() {
             isConnected = { isConnected },
             isDarkTheme = { isDarkThemeActive() },
             sendRawCommand = { cmd, wait ->
+                needRestoreEngineBus = true
                 runBlocking(Dispatchers.IO) {
                     busMutex.withLock {
                         sendCommandAndRead(cmd, wait, flushBefore = false)
@@ -2473,7 +2526,11 @@ class MainActivity : AppCompatActivity() {
                 minHeight = (42f * density).toInt()
                 minimumHeight = (42f * density).toInt()
                 setOnClickListener {
-                    val currentText = rawLogView.text?.toString().orEmpty()
+                    val currentText = if (::logHelper.isInitialized) {
+                        logHelper.getAllRawText()
+                    } else {
+                        rawLogView.text?.toString().orEmpty()
+                    }
                     val file = DiagObdLogCsvExporter.exportToCsvFile(this@MainActivity, currentText)
                     appendLog("Wyeksportowano główne logi OBD do CSV (${DiagPublicStorageHelper.OBD_LOGS_FOLDER_NAME}): ${file.name}")
                 }
@@ -2487,7 +2544,11 @@ class MainActivity : AppCompatActivity() {
                 minHeight = (42f * density).toInt()
                 minimumHeight = (42f * density).toInt()
                 setOnClickListener {
-                    val currentText = rawLogView.text?.toString().orEmpty()
+                    val currentText = if (::logHelper.isInitialized) {
+                        logHelper.getAllRawText()
+                    } else {
+                        rawLogView.text?.toString().orEmpty()
+                    }
                     val file = DiagObdLogCsvExporter.exportToCsvFile(this@MainActivity, currentText)
                     DiagObdLogCsvExporter.shareCsvContent(this@MainActivity, file)
                 }
@@ -2649,7 +2710,10 @@ class MainActivity : AppCompatActivity() {
                     withContext(Dispatchers.IO) {
                         ensureEngineHeaderActive()
                         val oilRaw = sendCommandAndRead("015C", 220L, flushBefore = false)
-                        val oilTemp = parsePid0105Temp(oilRaw)
+                        val oilTemp = parsePid015COilTemp(oilRaw) ?: run {
+                            val didOilRaw = sendCommandAndRead("223035", 220L, flushBefore = false)
+                            parseDid223035OilTemp(didOilRaw)
+                        }
                         if (oilTemp != null) lastOilTempC = oilTemp
                     }
                 }
@@ -3234,7 +3298,7 @@ class MainActivity : AppCompatActivity() {
         for (i in 0 until payloadHex.length - 1 step 2) {
             val v = payloadHex.substring(i, i + 2).toIntOrNull(16) ?: break
             out.add(v)
-        }
+            }
         return out
     }
 
@@ -3254,12 +3318,18 @@ class MainActivity : AppCompatActivity() {
             if (parsed.isNegativeResponse) {
                 continue
             }
-            val payload = if (did.startsWith("22")) {
-                val didCode = did.removePrefix("22")
-                ObdFrameParser.extractDidPayload(parsed.payloadBytes, didCode)
-                    ?: parseMode22PayloadBytes(compact, didCode)
-            } else {
-                parsed.payloadBytes
+            val payload = when {
+                did.startsWith("22") -> {
+                    val didCode = did.removePrefix("22")
+                    ObdFrameParser.extractDidPayload(parsed.payloadBytes, didCode)
+                        ?: parseMode22PayloadBytes(compact, didCode)
+                }
+                did.startsWith("01") -> {
+                    val pidCode = did.removePrefix("01")
+                    ObdFrameParser.extractPidPayload(parsed.payloadBytes, pidCode)
+                        ?: extractHexStreamDataBytes(compact, "41", pidCode)
+                }
+                else -> parsed.payloadBytes
             }
             if (payload.isEmpty() || (payload.size == 1 && payload[0] == 0xED)) {
                 continue
@@ -3269,7 +3339,14 @@ class MainActivity : AppCompatActivity() {
                 lastActiveDidRaw[did] = compact
                 val pHex = payload.joinToString(" ") { String.format(Locale.US, "%02X", it) }
                 val pDec = payload.joinToString(",") { it.toString() }
-                val u16 = if (payload.size >= 2) (payload[0] * 256) + payload[1] else null
+                val u16 = if (payload.size == 2) (payload[0] * 256) + payload[1] else null
+                val u24 = if (payload.size == 3) {
+                    ((payload[0] and 0xFF) shl 16) or
+                        ((payload[1] and 0xFF) shl 8) or
+                        (payload[2] and 0xFF)
+                } else {
+                    null
+                }
                 val u32 = if (payload.size >= 4) {
                     ((payload[0].toLong() and 0xFFL) shl 24) or
                         ((payload[1].toLong() and 0xFFL) shl 16) or
@@ -3279,14 +3356,9 @@ class MainActivity : AppCompatActivity() {
                     null
                 }
                 val u16Part = u16?.let { " u16=$it" } ?: ""
+                val u24Part = u24?.let { " u24=$it" } ?: ""
                 val u32Part = u32?.let { " u32=$it" } ?: ""
-
-                // Ujednolicone dekodowanie prosto z InsigniaIsoTpDecoder
-                val payloadBytes = ByteArray(payload.size) { idx -> payload[idx].toByte() }
-                val decoded = InsigniaIsoTpDecoder.decodeSample(did, payloadBytes)
-                val decodedPart = decoded?.let { " => ${it.formattedValue}" } ?: ""
-
-                val payloadInfo = " | DATA=[$pHex] (dec=[$pDec]$u16Part$u32Part)$decodedPart"
+                val payloadInfo = " | DATA=[$pHex] (dec=[$pDec]$u16Part$u24Part$u32Part)"
                 out.add("DID $did -> ${formatFullRawBytes(compact)}$payloadInfo")
             }
         }
@@ -4259,6 +4331,9 @@ class MainActivity : AppCompatActivity() {
                         }
 
                         isConnected = true
+                        voltageLowStreakCount = 0
+                        needRestoreEngineBus = false
+                        lastFastGaugeUpdateMs = 0L
                         elmSessionStartMs = SystemClock.elapsedRealtime()
                         initElm327Sequence()
 
@@ -4364,8 +4439,14 @@ class MainActivity : AppCompatActivity() {
                     val spdRaw = sendCommandAndRead("010D", 120L, flushBefore = false)
                     val parsedRpm = parsePid010CRpm(rpmRaw)
                     val parsedSpd = parsePid010DSpeed(spdRaw)
-                    if (parsedRpm != null) lastRpm = parsedRpm
-                    if (parsedSpd != null) lastSpeedKmh = parsedSpd
+                    if (parsedRpm != null) {
+                        lastRpm = parsedRpm
+                        lastFastGaugeUpdateMs = SystemClock.elapsedRealtime()
+                    }
+                    if (parsedSpd != null) {
+                        lastSpeedKmh = parsedSpd
+                        lastFastGaugeUpdateMs = SystemClock.elapsedRealtime()
+                    }
 
                     val alphaRpm = 0.45
                     val alphaSpd = 0.45
@@ -4480,13 +4561,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun pollLiveTelemetryOnce() {
-        ensureEngineHeaderActive()
+        if (needRestoreEngineBus) {
+            ensureEngineHeaderActive()
+            needRestoreEngineBus = false
+        }
         val rtt = obdQueue.executeCycle()
         recordElmRttSample(rtt)
         lastElmUpdateMs = SystemClock.elapsedRealtime()
 
-        val rpm = parsePid010CRpm(obdQueue.responseFor("rpm")) ?: lastRpm
-        val speed = parsePid010DSpeed(obdQueue.responseFor("speed")) ?: lastSpeedKmh
+        var rpm = lastRpm
+        var speed = lastSpeedKmh
+        if ((SystemClock.elapsedRealtime() - lastFastGaugeUpdateMs) > 1500L) {
+            rpm = parsePid010CRpm(sendCommandAndRead("010C", 120L, flushBefore = false)) ?: lastRpm
+            speed = parsePid010DSpeed(sendCommandAndRead("010D", 120L, flushBefore = false)) ?: lastSpeedKmh
+        }
         val coolant = parsePid0105Temp(obdQueue.responseFor("coolant")) ?: lastCoolantC
         val mapKpa = parsePid010BKpa(obdQueue.responseFor("map")) ?: lastMapKpa
         val baroKpa = parsePid0133Kpa(obdQueue.responseFor("baro")) ?: lastBaroKpa
@@ -4500,7 +4588,10 @@ class MainActivity : AppCompatActivity() {
             lastRawVoltageV = parsedRawVoltage
         }
         val voltage = applyVoltageCalibration(parsedRawVoltage) ?: lastVoltageV
-        val oilTemp = parsePid0105Temp(obdQueue.responseFor("oil")) ?: lastOilTempC
+        val oilDidRaw = obdQueue.responseFor("oil_did")
+        val oilTemp = parsePid015COilTemp(obdQueue.responseFor("oil"))
+            ?: parseDid223035OilTemp(oilDidRaw)
+            ?: lastOilTempC
 
         val sootRaw = obdQueue.responseFor("dpf_soot")
         val sinceReplaceRaw = obdQueue.responseFor("dpf_since_replace")
@@ -4508,6 +4599,7 @@ class MainActivity : AppCompatActivity() {
         val egtDidRaw = obdQueue.responseFor("dpf_egt")
         val intrDidRaw = obdQueue.responseFor("dpf_interrupted")
         val m01DiffRaw = obdQueue.responseFor("dpf_diff_017a")
+        val did223273Raw = obdQueue.responseFor("dpf_diff_223273")
 
         var nextSootPct = lastSootPercent
         val decodedSoot = DpfEgtDecoder.decode223275Soot(sootRaw)
@@ -4550,16 +4642,32 @@ class MainActivity : AppCompatActivity() {
         }
 
         var nextEgtC = lastEgtC
-        val p303B = extractHexStreamDataBytes(egtDidRaw, "62", "303B")
-        if (p303B.size >= 2) {
-            val rawEgtU16 = ((p303B[0] and 0xFF) shl 8) or (p303B[1] and 0xFF)
-            val candidateEgt = if (rawEgtU16 > 1000) {
-                (rawEgtU16 * 0.1).toInt()
-            } else {
-                rawEgtU16
+        val decodedEgt = DpfEgtDecoder.decode22303BEgt(egtDidRaw)
+        val parsedEgtFromDecoder = if (decodedEgt?.dataBytes?.size ?: 0 >= 2) {
+            val rawU16 = decodedEgt!!.u16Value ?: 0
+            val tempC = when {
+                rawU16 > 1500 -> (rawU16 * 0.1 - 40.0).toInt()
+                rawU16 > 950 -> (rawU16 * 0.1).toInt()
+                else -> rawU16
             }
-            if (candidateEgt in 0..950) {
-                nextEgtC = candidateEgt
+            if (tempC in -40..950) tempC else null
+        } else {
+            null
+        }
+        if (parsedEgtFromDecoder != null) {
+            nextEgtC = parsedEgtFromDecoder
+        } else {
+            val p303B = extractHexStreamDataBytes(egtDidRaw, "62", "303B")
+            if (p303B.size >= 2) {
+                val rawEgtU16 = ((p303B[0] and 0xFF) shl 8) or (p303B[1] and 0xFF)
+                val candidateEgt = when {
+                    rawEgtU16 > 1500 -> (rawEgtU16 * 0.1 - 40.0).toInt()
+                    rawEgtU16 > 950 -> (rawEgtU16 * 0.1).toInt()
+                    else -> rawEgtU16
+                }
+                if (candidateEgt in -40..950) {
+                    nextEgtC = candidateEgt
+                }
             }
         }
         if (nextEgtC != null) {
@@ -4595,6 +4703,8 @@ class MainActivity : AppCompatActivity() {
             "223277" to distRegenRaw,
             "22303B" to egtDidRaw,
             "223047" to intrDidRaw,
+            "223035" to oilDidRaw,
+            "223273" to did223273Raw,
             "017A" to m01DiffRaw,
             "221154" to obdQueue.responseFor("did_1154"),
             "221155" to obdQueue.responseFor("did_1155"),
@@ -4701,10 +4811,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun parsePid0105Temp(raw: String): Int? {
-        val cleanHex = raw.uppercase(Locale.US).replace(Regex("[^0-9A-F]"), "")
-        val pid = if (cleanHex.contains("415C")) "5C" else "05"
-        val b = extractHexBytesAfter(raw, "41", pid, 1) ?: return null
+        val b = extractHexBytesAfter(raw, "41", "05", 1) ?: return null
         return b[0] - 40
+    }
+
+    private fun parsePid015COilTemp(raw: String): Int? {
+        val b = extractHexBytesAfter(raw, "41", "5C", 1) ?: return null
+        val t = b[0] - 40
+        return if (t in -40..190) t else null
+    }
+
+    private fun parseDid223035OilTemp(raw: String): Int? {
+        val b = extractHexStreamDataBytes(raw, "62", "3035")
+        if (b.isEmpty()) return null
+        val v = b[0] and 0xFF
+        return if (v in 0..190) v else null
     }
 
     private fun parsePid010BKpa(raw: String): Int? {
@@ -5223,12 +5344,21 @@ class MainActivity : AppCompatActivity() {
             11.5
         }
 
+        val sessionAgeMs = elmSessionStartMs?.let { nowMs - it } ?: 0L
+        if (voltage != null && voltage > 5.0 && voltage < effectiveVoltageThreshold) {
+            voltageLowStreakCount++
+        } else {
+            voltageLowStreakCount = 0
+        }
+
         if (voltage != null &&
             voltage > 5.0 &&
-            voltage < effectiveVoltageThreshold &&
+            sessionAgeMs >= 5_000L &&
+            voltageLowStreakCount >= 3 &&
             (nowMs - lastAlertVoltMs) > cooldownMs
         ) {
             lastAlertVoltMs = nowMs
+            voltageLowStreakCount = 0
             soundController.play(SoundEvent.HIGH_THRESHOLD)
             val voltText = "%.1f V".format(Locale.US, voltage).replace('.', ',')
             val minVoltText = "%.1f V".format(Locale.US, effectiveVoltageThreshold).replace('.', ',')
