@@ -51,6 +51,7 @@ private class UniversalA20DthScanner(
         DidSpec("223277", "DPF km od wypalania", ScanProfile.DPF_EGT),
         DidSpec("22303B", "EGT temperatura spalin", ScanProfile.DPF_EGT),
         DidSpec("223047", "Przerwane wypalania DPF", ScanProfile.DPF_EGT),
+        DidSpec("223273", "DPF czujnik różnicy ciśnień (V)", ScanProfile.DPF_EGT),
         DidSpec("017A", "DPF ciśnienie różnicowe", ScanProfile.DPF_EGT),
         DidSpec("017C", "EGT / temp. katalizatora/DPF", ScanProfile.DPF_EGT),
         DidSpec("223201", "DPF / układ wydechowy 3201", ScanProfile.DPF_EGT),
@@ -67,7 +68,8 @@ private class UniversalA20DthScanner(
         DidSpec("0133", "Ciśnienie barometryczne kPa", ScanProfile.ENGINE),
         DidSpec("0110", "Przepływomierz MAF g/s", ScanProfile.ENGINE),
         DidSpec("0105", "Temp. płynu chłodzącego", ScanProfile.ENGINE),
-        DidSpec("015C", "Temp. oleju silnikowego", ScanProfile.ENGINE),
+        DidSpec("015C", "Temp. oleju silnikowego (M01)", ScanProfile.ENGINE),
+        DidSpec("223035", "Temp. oleju silnikowego (DID 3035)", ScanProfile.ENGINE),
         DidSpec("010F", "Temp. powietrza dolotowego IAT", ScanProfile.ENGINE),
         DidSpec("0123", "Ciśnienie na listwie Rail", ScanProfile.ENGINE),
         DidSpec("012C", "Wysterowanie EGR %", ScanProfile.ENGINE),
@@ -243,6 +245,12 @@ object DpfDiscoveryDialog {
             val lo = payload[2] and 0xFF
             return ((hi shl 8) or lo).toString()
         }
+        if (payload.size == 3) {
+            val u24 = ((payload[0] and 0xFF) shl 16) or
+                ((payload[1] and 0xFF) shl 8) or
+                (payload[2] and 0xFF)
+            return u24.toString()
+        }
         if (payload.size >= 2) {
             return (((payload[0] and 0xFF) shl 8) or (payload[1] and 0xFF)).toString()
         }
@@ -265,6 +273,10 @@ object DpfDiscoveryDialog {
                 val u24 = ((payload[0] and 0xFF) shl 16) or ((payload[1] and 0xFF) shl 8) or (payload[2] and 0xFF)
                 "od wypalania=${u24} km"
             } else ""
+            "223273" -> payload.firstOrNull()?.let {
+                "czujnik ΔP=${"%.2f".format(Locale.US, (it and 0xFF) / 51.0)} V"
+            } ?: ""
+            "223035" -> payload.firstOrNull()?.let { "temp. oleju=${it and 0xFF} °C" } ?: ""
             "22303B" -> if (payload.size >= 2) {
                 val u16 = ((payload[0] and 0xFF) shl 8) or (payload[1] and 0xFF)
                 val tempC = when {
@@ -282,7 +294,7 @@ object DpfDiscoveryDialog {
                 val hi = payload[1].toByte().toInt()
                 val lo = payload[2] and 0xFF
                 val diffSigned = (hi shl 8) or lo
-                "różnica=${diffSigned} (${"%.1f".format(Locale.US, diffSigned * 0.1)} kPa)"
+                "różnica=${diffSigned} (${"%.2f".format(Locale.US, diffSigned * 0.01)} kPa)"
             } else ""
             else -> ""
         }
@@ -624,16 +636,25 @@ object DpfDiscoveryDialog {
         }
 
         btnShareFile.setOnClickListener {
-            val payload = lastSharePayloadText ?: run {
-                val txt = saveTxtToFile()
-                txt.readText(Charsets.UTF_8)
-            }
-            val title = lastSavedCsvFile?.name ?: lastSavedTxtFile?.name ?: "A20DTH_scan"
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "A20DTH Scan (${selectedProfile.shortLabel}) — $title")
-                putExtra(Intent.EXTRA_TEXT, payload)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            val fileToShare = lastSavedCsvFile ?: lastSavedTxtFile ?: saveCsvToFile()
+            val authority = "${context.packageName}.fileprovider"
+            val uri = runCatching {
+                androidx.core.content.FileProvider.getUriForFile(context, authority, fileToShare)
+            }.getOrNull()
+            val intent = if (uri != null) {
+                Intent(Intent.ACTION_SEND).apply {
+                    type = if (fileToShare.name.endsWith(".csv", ignoreCase = true)) "text/csv" else "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "A20DTH Scan (${selectedProfile.shortLabel}) — ${fileToShare.name}")
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+            } else {
+                val payload = lastSharePayloadText ?: runCatching { fileToShare.readText(Charsets.UTF_8) }.getOrDefault("")
+                Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "A20DTH Scan (${selectedProfile.shortLabel}) — ${fileToShare.name}")
+                    putExtra(Intent.EXTRA_TEXT, payload)
+                }
             }
             runCatching {
                 context.startActivity(Intent.createChooser(intent, "Udostępnij raport skanowania"))
