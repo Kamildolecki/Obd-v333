@@ -94,10 +94,11 @@ internal object ObdParsers {
         if (cmd == "017A") {
             val bytes = parsePidBytes(raw, expectedService = 0x41, expectedPid = 0x7A, minDataBytes = 2)
                 ?: return null
-            val hi = bytes[0].toByte().toInt()
-            val lo = bytes[1] and 0xFF
+            val hiIdx = if (bytes.size >= 3) 1 else 0
+            val hi = bytes[hiIdx].toByte().toInt()
+            val lo = bytes[hiIdx + 1] and 0xFF
             val signedRaw = (hi shl 8) or lo
-            val kpa = (signedRaw * 0.1).toInt()
+            val kpa = (signedRaw * 0.01).toInt()
             return if (kpa in -5..250) kpa.coerceAtLeast(0) else null
         }
 
